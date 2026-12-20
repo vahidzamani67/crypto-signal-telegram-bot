@@ -174,6 +174,16 @@ function doPost(e) {
       return ContentService.createTextOutput('forbidden');
     }
     var update = JSON.parse(e.postData.contents);
+    // جلوگیری از پردازش تکراری: اگر تلگرام به هر دلیل آپدیت را دوباره
+    // فرستاد (مثلاً پاسخ وب‌هوک را نگرفت)، پیام دوباره ارسال نمی‌شود.
+    if (update.update_id !== undefined) {
+      var cache = CacheService.getScriptCache();
+      var dedupeKey = 'update_' + update.update_id;
+      if (cache.get(dedupeKey)) {
+        return ContentService.createTextOutput('ok');
+      }
+      cache.put(dedupeKey, '1', 3600);
+    }
     var message = update.message || update.edited_message;
     if (message && message.text && message.chat) {
       handleMessage_(message);
