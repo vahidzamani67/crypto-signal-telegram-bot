@@ -65,7 +65,7 @@ docker run --env-file .env crypto-signal-bot
 
 ## نسخه‌ی Google Apps Script (بدون سرور)
 
-اگر سرور ندارید، نسخه‌ی [`apps-script/`](apps-script/README.md) همین ربات را روی Google Apps Script و کاملاً رایگان اجرا می‌کند: همان استراتژی سقف/کف روزانه و دستورهای اصلی (`/price`، `/strategy`، `/search`، `/scan`، واچ‌لیست شخصی و هشدار قیمت)، بدون عکس چارت و بدون `/signal` و `/history`. راهنمای قدم‌به‌قدم دیپلوی در [`apps-script/README.md`](apps-script/README.md) است.
+اگر سرور ندارید، نسخه‌ی [`apps-script/`](apps-script/README.md) همین ربات را روی Google Apps Script و کاملاً رایگان اجرا می‌کند: همان استراتژی سقف/کف روزانه و دستورهای اصلی (`/price`، `/strategy`، `/search`، `/scan`، واچ‌لیست شخصی و هشدار قیمت) همراه عکس چارت کندلی ۱۵ دقیقه، بدون `/signal` و `/history`. راهنمای قدم‌به‌قدم دیپلوی در [`apps-script/README.md`](apps-script/README.md) است.
 
 ## تست‌ها
 

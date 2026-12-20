@@ -13,8 +13,9 @@
  * - توکن ربات فقط از Script Properties خوانده می‌شود (BOT_TOKEN) و
  *   هرگز داخل کد نوشته نمی‌شود.
  *
- * تفاوت با نسخه‌ی پایتون: عکس چارت ۱۵ دقیقه در این نسخه ارسال نمی‌شود
- * (Apps Script ابزار رندر چارت کندلی ندارد)؛ خروجی متنی همان قالب است.
+ * خروجی /strategy همراه عکس چارت کندلی ۱۵ دقیقه ارسال می‌شود
+ * (سرویس Charts خود Apps Script؛ سقف/کف روزانه در عنوان چارت و
+ * بازه‌ی محور قیمت دیده می‌شوند، چون چارت ترکیبی کندل+خط ندارد).
  * دستورهای /signal، /watchlist، /history و گزارش روزانه هم در این نسخه
  * نیستند؛ تمرکز روی استراتژی سقف/کف روزانه است.
  *
@@ -280,7 +281,20 @@ function cmdStrategy_(chatId, args) {
   sendMessage_(chatId, 'در حال اجرای استراتژی سقف/کف روزانه… ⏳');
   try {
     var result = fetchStrategy_(args[0]);
-    sendMessage_(chatId, formatStrategy_(result.decision, result.direction, result.movement));
+    var text = formatStrategy_(result.decision, result.direction, result.movement);
+    try {
+      var blob = buildStrategyChart_(result.decision, result.candles15);
+      if (text.length <= 1024) {
+        // متن کامل کپشن عکس می‌شود (سقف کپشن تلگرام ۱۰۲۴ کاراکتر است).
+        sendPhoto_(chatId, blob, text);
+      } else {
+        sendPhoto_(chatId, blob, text.split('\n')[0]);
+        sendMessage_(chatId, text);
+      }
+    } catch (chartErr) {
+      // اگر ساخت یا ارسال چارت خطا داد، خروجی متنی همچنان ارسال می‌شود.
+      sendMessage_(chatId, text);
+    }
   } catch (err) {
     sendMessage_(chatId, err.message);
   }
@@ -601,6 +615,91 @@ function telegramCall_(method, payload) {
 
 function sendMessage_(chatId, text) {
   telegramCall_('sendMessage', { chat_id: chatId, text: text });
+}
+
+function sendPhoto_(chatId, blob, caption) {
+  // با وجود Blob در payload، UrlFetchApp درخواست را multipart/form-data
+  // می‌فرستد؛ همان چیزی که متد sendPhoto تلگرام می‌خواهد.
+  var response = UrlFetchApp.fetch(
+    'https://api.telegram.org/bot' + getBotToken_() + '/sendPhoto',
+    {
+      method: 'post',
+      payload: {
+        chat_id: String(chatId),
+        photo: blob,
+        caption: caption
+      },
+      muteHttpExceptions: true
+    }
+  );
+  var body = JSON.parse(response.getContentText());
+  if (!body.ok) {
+    throw new Error('Telegram sendPhoto failed: ' + response.getContentText());
+  }
+  return body.result;
+}
+
+/**
+ * چارت کندلی ۱۵ دقیقه (۶۰ کندل اخیر) با سرویس Charts خود Apps Script.
+ * این سرویس چارت ترکیبی کندل+خط ندارد، پس خط سقف/کف روزانه روی چارت
+ * کشیده نمی‌شود؛ به‌جایش مقدار سقف/کف و تصمیم در عنوان چارت می‌آیند و
+ * بازه‌ی محور قیمت طوری تنظیم می‌شود که هر دو سطح همیشه داخل قاب باشند.
+ * برچسب‌های چارت انگلیسی‌اند چون متن فارسی در رندر Charts درست
+ * چیده نمی‌شود. خروجی: Blob تصویر PNG.
+ */
+function buildStrategyChart_(decision, candles15) {
+  var window = candles15.slice(-60);
+  if (!window.length) throw new Error('no 15m candles for chart');
+  var data = Charts.newDataTable()
+    .addColumn(Charts.ColumnType.STRING, 'Time')
+    .addColumn(Charts.ColumnType.NUMBER, 'Low')
+    .addColumn(Charts.ColumnType.NUMBER, 'Open')
+    .addColumn(Charts.ColumnType.NUMBER, 'Close')
+    .addColumn(Charts.ColumnType.NUMBER, 'High');
+  window.forEach(function (candle) {
+    data.addRow([
+      Utilities.formatDate(new Date(candle.openTime), 'Asia/Tehran', 'HH:mm'),
+      candle.low,
+      candle.open,
+      candle.close,
+      candle.high
+    ]);
+  });
+  var decisionEn = {};
+  decisionEn[BUY] = 'BUY toward ceiling';
+  decisionEn[SELL] = 'SELL toward floor';
+  decisionEn[WAIT] = 'WAIT';
+  var title = decision.symbol + ' 15m — ' +
+    (decisionEn[decision.action] || decision.action) +
+    ' | Ceiling ' + fmt_(decision.ceiling) +
+    ' | Floor ' + fmt_(decision.floor);
+  var lows = window.map(function (c) { return c.low; }).concat([decision.floor]);
+  var highs = window.map(function (c) { return c.high; }).concat([decision.ceiling]);
+  var min = Math.min.apply(null, lows);
+  var max = Math.max.apply(null, highs);
+  var span = (max - min) || 1;
+  var chart = Charts.newCandlestickChart()
+    .setDataTable(data)
+    .setDimensions(1000, 560)
+    .setTitle(title)
+    .setOption('legend', { position: 'none' })
+    .setOption('backgroundColor', '#0b0e14')
+    .setOption('titleTextStyle', { color: '#e8e8e8', fontSize: 15 })
+    .setOption('candlestick', {
+      fallingColor: { stroke: '#f6465d', fill: '#f6465d' },
+      risingColor: { stroke: '#0ecb81', fill: '#0ecb81' }
+    })
+    .setOption('hAxis', {
+      textStyle: { color: '#9aa4b2', fontSize: 10 },
+      showTextEvery: 10
+    })
+    .setOption('vAxis', {
+      viewWindow: { min: min - span * 0.05, max: max + span * 0.05 },
+      textStyle: { color: '#9aa4b2', fontSize: 10 },
+      gridlines: { color: '#1c2330' }
+    })
+    .build();
+  return chart.getAs('image/png').setName(decision.symbol + '-15m.png');
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,7 +1141,12 @@ function fetchStrategy_(rawSymbol) {
     movement.swingHigh,
     movement.swingLow
   );
-  return { decision: decision, direction: direction, movement: movement };
+  return {
+    decision: decision,
+    direction: direction,
+    movement: movement,
+    candles15: fifteen
+  };
 }
 
 // ---------------------------------------------------------------------------
