@@ -127,7 +127,12 @@ function setup() {
     ? (webhookUrl.indexOf('?') === -1 ? '?' : '&') + 'secret=' + encodeURIComponent(secret)
     : '');
 
-  var hookResult = telegramCall_('setWebhook', { url: url });
+  // drop_pending_updates صف آپدیت‌های گیرکرده (مثلاً بعد از خطای 302) را
+  // پاک می‌کند تا پیام‌های قدیمی بعد از دیپلوی جدید یکجا سرازیر نشوند.
+  var hookResult = telegramCall_('setWebhook', {
+    url: url,
+    drop_pending_updates: true
+  });
   Logger.log('setWebhook: ' + JSON.stringify(hookResult));
 
   var commandsResult = telegramCall_('setMyCommands', {
@@ -158,6 +163,17 @@ function setup() {
   Logger.log('تریگر یک‌دقیقه‌ای checkAlerts ساخته شد.');
 }
 
+/**
+ * وب‌هوک را حذف و دوباره تنظیم می‌کند و صف پیام‌های معلق تلگرام را خالی
+ * می‌کند؛ وقتی پیام‌های قدیمی در صف گیر کرده‌اند این تابع را اجرا کنید.
+ */
+function resetWebhook() {
+  Logger.log('deleteWebhook: ' + JSON.stringify(
+    telegramCall_('deleteWebhook', { drop_pending_updates: true })));
+  setup();
+  webhookInfo();
+}
+
 /** وضعیت وب‌هوک را در لاگ نشان می‌دهد (برای عیب‌یابی). */
 function webhookInfo() {
   Logger.log(JSON.stringify(telegramCall_('getWebhookInfo', {})));
@@ -167,11 +183,21 @@ function webhookInfo() {
 // نقطه‌ی ورود وب‌هوک تلگرام
 // ---------------------------------------------------------------------------
 
+/**
+ * پاسخ وب‌هوک باید HTML باشد، نه متن ساده: پاسخ ContentService از مسیر
+ * ریدایرکت گوگل برمی‌گردد و تلگرام آن را «302 Found» می‌بیند، پاسخ ۲۰۰
+ * نمی‌گیرد و همان آپدیت را بارها دوباره می‌فرستد (پیام تکراری و صف
+ * pending_update_count). HtmlService پاسخ تمیز برمی‌گرداند.
+ */
+function htmlResponse_(text) {
+  return HtmlService.createHtmlOutput(text);
+}
+
 function doPost(e) {
   try {
     var secret = PropertiesService.getScriptProperties().getProperty('WEBHOOK_SECRET');
     if (secret && (!e || !e.parameter || e.parameter.secret !== secret)) {
-      return ContentService.createTextOutput('forbidden');
+      return htmlResponse_('forbidden');
     }
     var update = JSON.parse(e.postData.contents);
     // جلوگیری از پردازش تکراری: اگر تلگرام به هر دلیل آپدیت را دوباره
@@ -180,7 +206,7 @@ function doPost(e) {
       var cache = CacheService.getScriptCache();
       var dedupeKey = 'update_' + update.update_id;
       if (cache.get(dedupeKey)) {
-        return ContentService.createTextOutput('ok');
+        return htmlResponse_('ok');
       }
       cache.put(dedupeKey, '1', 3600);
     }
@@ -193,11 +219,11 @@ function doPost(e) {
   }
   // تلگرام فقط به پاسخ ۲۰۰ نیاز دارد؛ خطا را به تلگرام برنمی‌گردانیم
   // تا آپدیت را دوباره نفرستد.
-  return ContentService.createTextOutput('ok');
+  return htmlResponse_('ok');
 }
 
 function doGet() {
-  return ContentService.createTextOutput('crypto strategy bot webhook is up');
+  return htmlResponse_('crypto strategy bot webhook is up');
 }
 
 function handleMessage_(message) {
