@@ -8,7 +8,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from . import backtest, market, signals, storage, strategy
+from . import backtest, chart, market, signals, storage, strategy
 from .config import DATABASE_PATH, DEFAULT_WATCHLIST, REPORT_CHAT_ID
 from .market import MarketError
 
@@ -120,7 +120,7 @@ async def strategy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await update.message.reply_text("در حال اجرای استراتژی سقف/کف روزانه… ⏳")
     try:
-        decision, direction, movement = await asyncio.to_thread(
+        decision, direction, movement, candles_15m = await asyncio.to_thread(
             strategy.fetch_strategy, symbol
         )
     except MarketError as exc:
@@ -130,9 +130,26 @@ async def strategy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         logger.exception("strategy failed for %s", symbol)
         await update.message.reply_text("خطای غیرمنتظره‌ای رخ داد؛ کمی بعد دوباره تلاش کنید.")
         return
-    await update.message.reply_text(
-        strategy.format_strategy(decision, direction, movement)
-    )
+    text = strategy.format_strategy(decision, direction, movement)
+    try:
+        png = await asyncio.to_thread(
+            chart.render_strategy_chart,
+            decision.symbol,
+            candles_15m,
+            decision.ceiling,
+            decision.floor,
+            decision.action,
+        )
+    except Exception:  # noqa: BLE001 - chart is optional, text still goes out
+        logger.exception("strategy chart failed for %s", symbol)
+        png = None
+    if png is None:
+        await update.message.reply_text(text)
+    elif len(text) <= 1024:  # Telegram photo caption limit
+        await update.message.reply_photo(photo=png, caption=text)
+    else:
+        await update.message.reply_photo(photo=png)
+        await update.message.reply_text(text)
 
 
 async def _watchlist_summary(update: Update, symbols: list[str], title: str) -> None:

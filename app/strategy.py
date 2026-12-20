@@ -353,13 +353,66 @@ def analyze_strategy(
 
 def fetch_strategy(
     raw_symbol: str,
-) -> tuple[StrategyDecision, DirectionResult, MovementResult]:
-    """Fetch 1d/1h/15m candles from Binance and run the strategy."""
+) -> tuple[StrategyDecision, DirectionResult, MovementResult, list[Candle]]:
+    """Fetch 1d/1h/15m candles from Binance and run the strategy.
+
+    Also returns the 15m candles so the handler can render a chart.
+    """
     symbol = market.normalize_symbol(raw_symbol)
     daily = market.get_klines(symbol, "1d", limit=90)
     hourly = market.get_klines(symbol, "1h", limit=200)
     fifteen = market.get_klines(symbol, "15m", limit=200)
-    return analyze_strategy(symbol, daily, hourly, fifteen)
+    decision, direction, movement = analyze_strategy(symbol, daily, hourly, fifteen)
+    return decision, direction, movement, fifteen
+
+
+def _range_bar(position_pct: float, cells: int = 10) -> str:
+    filled = max(0, min(cells, round(position_pct / 100 * cells)))
+    return "▓" * filled + "░" * (cells - filled)
+
+
+def _position_label(decision: StrategyDecision) -> str:
+    if decision.breakout:
+        return "بیرون رنج روزانه"
+    if decision.position_pct < 33:
+        return "نزدیک کف"
+    if decision.position_pct > 66:
+        return "نزدیک سقف"
+    return "میانه‌ی رنج"
+
+
+def _summary(decision: StrategyDecision) -> str:
+    """One plain-language sentence explaining the decision."""
+    if decision.breakout:
+        side = "سقف" if decision.price > decision.ceiling else "کف"
+        return (
+            f"قیمت {side} روزانه را شکسته است؛ دنبالش نمی‌کنیم و "
+            "برای ری‌تست سطح شکسته‌شده صبر می‌کنیم."
+        )
+    if decision.action == BUY:
+        if decision.direction_1h == BULLISH:
+            return (
+                "جهت ۱ ساعته صعودی است و حرکت ۱۵ دقیقه هم به سمت سقف است؛ "
+                "ستاپ بای هم‌جهت با مارکت."
+            )
+        return (
+            "مارکت ۱ ساعته رنج است و حرکت ۱۵ دقیقه به سمت سقف می‌رود؛ "
+            "ستاپ بای تا سقف روزانه."
+        )
+    if decision.action == SELL:
+        if decision.direction_1h == BEARISH:
+            return (
+                "جهت ۱ ساعته نزولی است و حرکت ۱۵ دقیقه هم به سمت کف است؛ "
+                "ستاپ سل هم‌جهت با مارکت."
+            )
+        return (
+            "مارکت ۱ ساعته رنج است و حرکت ۱۵ دقیقه به سمت کف می‌رود؛ "
+            "ستاپ سل تا کف روزانه."
+        )
+    # WAIT cases: reuse the decision reason, it is already plain Persian.
+    if decision.reasons:
+        return decision.reasons[0]
+    return "شرایط ورود فراهم نیست؛ صبر می‌کنیم."
 
 
 def format_strategy(
@@ -368,36 +421,38 @@ def format_strategy(
     movement: MovementResult,
 ) -> str:
     icon = {BUY: "🟢", SELL: "🔴", WAIT: "🟡"}[decision.action]
-    dist_ceiling = decision.ceiling - decision.price
-    dist_floor = decision.price - decision.floor
     lines = [
-        f"🎯 استراتژی سقف/کف روزانه — {decision.symbol}",
+        f"{icon} {decision.symbol} — {decision.action}",
+        _summary(decision),
         "",
-        f"سقف روزانه (سقف کندل دیروز): {_fmt(decision.ceiling)} دلار",
-        f"کف روزانه (کف کندل دیروز): {_fmt(decision.floor)} دلار",
         f"قیمت فعلی: {_fmt(decision.price)} دلار",
-        f"موقعیت در رنج روزانه: {decision.position_pct:.0f}٪ "
-        f"(فاصله تا سقف {_fmt(abs(dist_ceiling))}، تا کف {_fmt(abs(dist_floor))} دلار)",
-        "",
-        f"جهت مارکت در ۱ ساعته: {decision.direction_1h} (امتیاز {direction.score:+d} از ۴)",
-        *[f"• {reason}" for reason in direction.reasons],
-        "",
-        f"حرکت ۱۵ دقیقه: {decision.movement_15m} (امتیاز {movement.score:+d} از ۴)",
-        *[f"• {reason}" for reason in movement.reasons],
-        "",
-        f"{icon} تصمیم: {decision.action}",
-        *[f"• {reason}" for reason in decision.reasons],
+        f"سقف روزانه: {_fmt(decision.ceiling)} دلار",
+        f"کف روزانه: {_fmt(decision.floor)} دلار",
+        f"موقعیت در رنج: {_range_bar(decision.position_pct)} "
+        f"{decision.position_pct:.0f}٪ ({_position_label(decision)})",
     ]
-    if decision.target is not None:
+    if decision.action in (BUY, SELL) and decision.target is not None:
         lines.append(f"هدف: {_fmt(decision.target)} دلار")
-    if decision.invalidation is not None:
-        label = "سطح ری‌تست" if decision.breakout else "ابطال ستاپ زیر/بالای"
-        lines.append(f"{label}: {_fmt(decision.invalidation)} دلار")
+        if decision.invalidation is not None:
+            lines.append(f"ابطال ستاپ: {_fmt(decision.invalidation)} دلار")
+    elif decision.breakout and decision.invalidation is not None:
+        lines.append(f"سطح ری‌تست: {_fmt(decision.invalidation)} دلار")
     lines += [
         "",
-        "مدیریت ریسک: حجم معامله و حد ضرر را بر اساس تحمل ریسک خودتان "
-        "مشخص کنید و بر خلاف جهت شناخته‌شده‌ی مارکت وارد نشوید.",
+        f"روزانه: رنج بین {_fmt(decision.floor)} و {_fmt(decision.ceiling)} دلار",
+        f"۱ ساعته: {decision.direction_1h} (امتیاز {direction.score:+d} از ۴)",
+        f"۱۵ دقیقه: {decision.movement_15m} (امتیاز {movement.score:+d} از ۴)",
         "",
+        "چرا؟",
+    ]
+    reasons: list[str] = []
+    for reason in direction.reasons[:2] + movement.reasons[:2]:
+        if reason not in reasons:
+            reasons.append(reason)
+    lines += [f"• {reason}" for reason in reasons[:4]]
+    lines += [
+        "",
+        "ریسک: حد ضرر و حجم را از قبل مشخص کنید و خلاف جهت مارکت وارد نشوید.",
         DISCLAIMER,
     ]
     return "\n".join(lines)

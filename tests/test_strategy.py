@@ -190,9 +190,46 @@ def test_format_strategy_persian_with_disclaimer():
         rising(60, 90.0, 0.2),
     )
     text = strategy.format_strategy(decision, direction, movement)
-    assert "سقف روزانه" in text
-    assert "کف روزانه" in text
-    assert "جهت مارکت در ۱ ساعته: صعودی" in text
-    assert "تصمیم: بای به سمت سقف" in text
+    lines = text.splitlines()
+    # Decision is the very first thing the user sees.
+    assert lines[0] == "🟢 BTCUSDT — بای به سمت سقف"
+    assert "قیمت فعلی:" in text
+    assert "سقف روزانه:" in text
+    assert "کف روزانه:" in text
+    assert "موقعیت در رنج:" in text
+    assert "▓" in text and "٪" in text  # range bar
+    assert "روزانه: رنج بین" in text
+    assert "۱ ساعته: صعودی" in text
+    assert "۱۵ دقیقه: به سمت سقف" in text
     assert "هدف:" in text
+    assert "ابطال ستاپ:" in text
     assert "آموزشی است" in text  # disclaimer
+    assert len(text) <= 1024  # fits a Telegram photo caption
+
+
+def test_format_strategy_wait_has_no_target_or_invalidation():
+    decision = strategy.decide(
+        "BTCUSDT", 100.0, 90.0, 110.0,
+        strategy.BULLISH, strategy.TOWARD_FLOOR,
+    )
+    direction = strategy.DirectionResult(strategy.BULLISH, 3, ["دلیل جهت"])
+    movement = strategy.MovementResult(strategy.TOWARD_FLOOR, -3, ["دلیل حرکت"])
+    text = strategy.format_strategy(decision, direction, movement)
+    assert text.splitlines()[0] == "🟡 BTCUSDT — صبر"
+    assert "هدف:" not in text
+    assert "ابطال ستاپ:" not in text
+    assert "▓▓▓▓▓░░░░░" in text  # price mid-range = 50٪
+
+
+def test_format_strategy_sell_first_line_and_levels():
+    decision = strategy.decide(
+        "ETHUSDT", 100.0, 90.0, 110.0,
+        strategy.BEARISH, strategy.TOWARD_FLOOR,
+        swing_high=104.0,
+    )
+    direction = strategy.DirectionResult(strategy.BEARISH, -4, ["دلیل جهت"])
+    movement = strategy.MovementResult(strategy.TOWARD_FLOOR, -4, ["دلیل حرکت"])
+    text = strategy.format_strategy(decision, direction, movement)
+    assert text.splitlines()[0] == "🔴 ETHUSDT — سل به سمت کف"
+    assert "هدف: 90" in text
+    assert "ابطال ستاپ: 104" in text
