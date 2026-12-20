@@ -30,7 +30,8 @@ def main() -> None:
     application.add_handler(CommandHandler("alerts", handlers.list_alerts))
     application.add_handler(CommandHandler("delalert", handlers.delete_alert))
     application.add_handler(CommandHandler("history", handlers.history))
-    application.add_handler(CommandHandler("backtest", handlers.backtest_command))
+    application.add_handler(CommandHandler("search", handlers.search_command))
+    application.add_handler(CommandHandler("scan", handlers.scan_command))
     storage.init_db()
     if application.job_queue is not None:
         application.job_queue.run_repeating(handlers.check_alerts, interval=60, first=10)

@@ -8,7 +8,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from . import backtest, chart, market, signals, storage, strategy
+from . import chart, market, signals, storage, strategy
 from .config import DATABASE_PATH, DEFAULT_WATCHLIST, REPORT_CHAT_ID
 from .market import MarketError
 
@@ -21,10 +21,11 @@ START_TEXT = """سلام! 👋
 /price BTC — قیمت لحظه‌ای و تغییر ۲۴ ساعته
 /signal BTC — تحلیل روند در تایم‌فریم‌های ۱ و ۴ ساعته
 /strategy BTC — استراتژی سقف/کف روزانه با جهت ۱ ساعته و حرکت ۱۵ دقیقه
+/search sol — جست‌وجوی ارز در بایننس
+/scan — اسکن استراتژی روی واچ‌لیست شما (یا ارزهای اصلی)
 /watchlist — خلاصه‌ی سوگیری ارزهای اصلی
 /add BTC و /mywatchlist — واچ‌لیست شخصی شما
 /alert BTC 100000 — هشدار رسیدن قیمت به عدد دلخواه
-/backtest BTC — بک‌تست قاعده‌ی سوگیری روی داده‌ی تاریخی
 /history — آخرین تحلیل‌های شما
 /help — راهنما
 
@@ -36,14 +37,15 @@ HELP_TEXT = """راهنمای دستورها:
 /price <نماد> — مثال: /price ETH
 /signal <نماد> — مثال: /signal SOL
 /strategy <نماد> — استراتژی سقف/کف روزانه: کف و سقف کندل روزانه، جهت مارکت در ۱ ساعته (صعودی/رنج/نزولی) و حرکت ۱۵ دقیقه؛ تصمیم بای به سمت سقف، سل به سمت کف یا صبر، بدون ورود بر خلاف جهت مارکت. مثال: /strategy BTC
+/search <بخشی از اسم ارز> — جست‌وجوی ارزهای قابل معامله در بایننس، مثال: /search pepe
+/scan — اجرای استراتژی سقف/کف روزانه روی واچ‌لیست شخصی شما (اگر خالی باشد روی BTC, ETH, BNB, SOL) و خلاصه‌ی تصمیم بای/سل/صبر هر ارز
 /watchlist — سوگیری BTC, ETH, BNB, SOL
-/backtest <نماد> [تایم‌فریم] — بک‌تست آموزشی، مثال: /backtest BTC 4h (تایم‌فریم: 1h، 4h، 1d)
 /history — ۱۰ تحلیل آخر شما
 
 واچ‌لیست شخصی:
 /add <نماد> — افزودن به واچ‌لیست شخصی، مثال: /add XRP
 /remove <نماد> — حذف از واچ‌لیست شخصی
-/mywatchlist — خلاصه‌ی سوگیری نمادهای شخصی شما
+/mywatchlist — تصمیم استراتژی برای نمادهای شخصی شما
 
 هشدار قیمت:
 /alert <نماد> <قیمت> — مثال: /alert BTC 100000
@@ -152,6 +154,69 @@ async def strategy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text(text)
 
 
+async def search_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = _symbol_arg(context)
+    if not query:
+        await update.message.reply_text(
+            "بخشی از اسم ارز را وارد کنید؛ مثال: /search sol یا /search pepe"
+        )
+        return
+    try:
+        results = await asyncio.to_thread(market.search_symbols, query)
+    except MarketError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    if not results:
+        await update.message.reply_text(
+            f"ارزی با «{query}» در جفت‌های USDT بایننس پیدا نشد. "
+            "اسم کوتاه‌تری را امتحان کنید؛ مثال: /search sol"
+        )
+        return
+    lines = [f"🔍 نتیجه‌ی جست‌وجوی «{query}» ({len(results)} ارز):", ""]
+    lines += [f"• {info.base_asset} ({info.symbol})" for info in results]
+    lines += [
+        "",
+        "برای تحلیل با استراتژی: /strategy SOL",
+        "برای قیمت: /price SOL — برای افزودن به واچ‌لیست: /add SOL",
+    ]
+    await update.message.reply_text("\n".join(lines))
+
+
+async def _scan_symbols(
+    update: Update, symbols: list[str], title: str
+) -> None:
+    await update.message.reply_text("در حال اسکن استراتژی روی ارزها… ⏳")
+    decisions: list[strategy.StrategyDecision] = []
+    errors: list[str] = []
+    for symbol in symbols:
+        try:
+            decision, _direction, _movement, _candles = await asyncio.to_thread(
+                strategy.fetch_strategy, symbol
+            )
+        except MarketError as exc:
+            errors.append(f"{symbol}: {exc}")
+            continue
+        except Exception:  # noqa: BLE001 - one bad coin must not kill the scan
+            logger.exception("scan failed for %s", symbol)
+            errors.append(f"{symbol}: خطای غیرمنتظره")
+            continue
+        decisions.append(decision)
+    await update.message.reply_text(strategy.format_scan(decisions, errors, title))
+
+
+async def scan_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    symbols = storage.list_watchlist(update.effective_user.id, DATABASE_PATH)
+    if symbols:
+        await _scan_symbols(update, symbols, "🔎 اسکن استراتژی روی واچ‌لیست شخصی شما:")
+    else:
+        await _scan_symbols(
+            update,
+            DEFAULT_WATCHLIST,
+            "🔎 اسکن استراتژی روی ارزهای اصلی (واچ‌لیست شخصی شما خالی است؛ "
+            "با /add ارز اضافه کنید):",
+        )
+
+
 async def _watchlist_summary(update: Update, symbols: list[str], title: str) -> None:
     await update.message.reply_text("در حال بررسی واچ‌لیست… ⏳")
     lines = [title]
@@ -181,13 +246,23 @@ async def add_symbol(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     try:
         normalized = market.normalize_symbol(symbol)
-        await asyncio.to_thread(market.get_ticker, normalized)
+        exists = await asyncio.to_thread(market.symbol_exists, normalized)
     except MarketError as exc:
         await update.message.reply_text(str(exc))
         return
+    if not exists:
+        await update.message.reply_text(
+            f"ارز «{symbol}» در جفت‌های USDT بایننس پیدا نشد. "
+            f"با دستور /search {symbol} اسم درستش را پیدا کنید."
+        )
+        return
     added = storage.add_to_watchlist(update.effective_user.id, normalized, DATABASE_PATH)
     if added:
-        await update.message.reply_text(f"✅ {normalized} به واچ‌لیست شخصی شما اضافه شد.")
+        await update.message.reply_text(
+            f"✅ {normalized} به واچ‌لیست شخصی شما اضافه شد.\n"
+            "از حالا در /scan و /mywatchlist بررسی می‌شود؛ "
+            f"تحلیل کاملش با /strategy {normalized.removesuffix('USDT')}"
+        )
     else:
         await update.message.reply_text(f"{normalized} از قبل در واچ‌لیست شخصی شما هست.")
 
@@ -209,10 +284,11 @@ async def my_watchlist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     symbols = storage.list_watchlist(update.effective_user.id, DATABASE_PATH)
     if not symbols:
         await update.message.reply_text(
-            "واچ‌لیست شخصی شما خالی است. با دستور /add BTC اولین نماد را اضافه کنید."
+            "واچ‌لیست شخصی شما خالی است. با دستور /add BTC اولین نماد را اضافه کنید؛ "
+            "برای پیدا کردن ارز هم /search sol را امتحان کنید."
         )
         return
-    await _watchlist_summary(update, symbols, "⭐ خلاصه‌ی واچ‌لیست شخصی شما:")
+    await _scan_symbols(update, symbols, "⭐ تصمیم استراتژی برای واچ‌لیست شخصی شما:")
 
 
 async def create_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -320,28 +396,6 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
             continue
         storage.delete_alert(alert.user_id, alert.id, DATABASE_PATH)
 
-
-async def backtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.args:
-        await update.message.reply_text(
-            "نماد را وارد کنید؛ مثال: /backtest BTC یا /backtest ETH 1d"
-        )
-        return
-    symbol = context.args[0]
-    timeframe = context.args[1].lower() if len(context.args) > 1 else "4h"
-    await update.message.reply_text("در حال اجرای بک‌تست روی داده‌ی تاریخی… ⏳")
-    try:
-        normalized, result = await asyncio.to_thread(
-            backtest.fetch_and_run, symbol, timeframe
-        )
-    except MarketError as exc:
-        await update.message.reply_text(str(exc))
-        return
-    except Exception:  # noqa: BLE001 - keep the bot alive on unexpected errors
-        logger.exception("backtest failed for %s %s", symbol, timeframe)
-        await update.message.reply_text("خطای غیرمنتظره‌ای رخ داد؛ کمی بعد دوباره تلاش کنید.")
-        return
-    await update.message.reply_text(backtest.format_report(normalized, timeframe, result))
 
 
 def _daily_report_text() -> str:

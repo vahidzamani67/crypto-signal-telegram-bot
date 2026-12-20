@@ -456,3 +456,32 @@ def format_strategy(
         DISCLAIMER,
     ]
     return "\n".join(lines)
+
+
+def format_scan(
+    decisions: list[StrategyDecision],
+    errors: list[str] | None = None,
+    title: str = "🔎 اسکن استراتژی سقف/کف روزانه:",
+) -> str:
+    """Compact one-line-per-coin summary; buy/sell first, wait last."""
+    order = {BUY: 0, SELL: 1, WAIT: 2}
+    icons = {BUY: "🟢", SELL: "🔴", WAIT: "🟡"}
+    lines = [title, ""]
+    for decision in sorted(decisions, key=lambda d: (order[d.action], d.symbol)):
+        base = decision.symbol.removesuffix("USDT")
+        line = (
+            f"{icons[decision.action]} {base} — {decision.action} | "
+            f"قیمت {_fmt(decision.price)} دلار | "
+            f"موقعیت در رنج {decision.position_pct:.0f}٪"
+        )
+        if decision.action in (BUY, SELL) and decision.target is not None:
+            line += f" | هدف {_fmt(decision.target)} دلار"
+        lines.append(line)
+    for error in errors or []:
+        lines.append(f"⚪ {error}")
+    lines += [
+        "",
+        "برای تحلیل کامل هر ارز: /strategy BTC",
+        DISCLAIMER,
+    ]
+    return "\n".join(lines)

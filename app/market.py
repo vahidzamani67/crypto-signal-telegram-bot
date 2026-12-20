@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 
 import requests
@@ -116,3 +117,103 @@ def get_prices(raw_symbols: list[str]) -> dict[str, float]:
     except (KeyError, TypeError, ValueError) as exc:
         raise MarketError("پاسخ بایننس قابل خواندن نبود.") from exc
     return prices
+
+
+# --- Symbol search (Binance exchangeInfo, cached) ---------------------------
+
+@dataclass
+class SymbolInfo:
+    symbol: str  # e.g. BTCUSDT
+    base_asset: str  # e.g. BTC
+
+
+_SYMBOL_CACHE_TTL = 3600.0  # seconds
+_symbol_cache: list[SymbolInfo] | None = None
+_symbol_cache_at: float = 0.0
+
+
+def _fetch_exchange_info() -> object:
+    """Raw exchangeInfo payload (separated so tests can monkeypatch it)."""
+    return _get("/exchangeInfo", {})
+
+
+def parse_usdt_symbols(payload: object) -> list[SymbolInfo]:
+    """Extract tradable USDT spot pairs from an exchangeInfo payload."""
+    symbols: list[SymbolInfo] = []
+    try:
+        entries = payload["symbols"]  # type: ignore[index]
+        for entry in entries:
+            if (
+                entry.get("status") == "TRADING"
+                and entry.get("quoteAsset") == "USDT"
+                and entry.get("isSpotTradingAllowed", True)
+            ):
+                symbols.append(
+                    SymbolInfo(symbol=entry["symbol"], base_asset=entry["baseAsset"])
+                )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise MarketError("فهرست ارزهای بایننس قابل خواندن نبود.") from exc
+    return symbols
+
+
+def list_usdt_symbols() -> list[SymbolInfo]:
+    """All tradable USDT spot pairs, cached in memory for an hour."""
+    global _symbol_cache, _symbol_cache_at
+    now = time.monotonic()
+    if _symbol_cache is not None and now - _symbol_cache_at < _SYMBOL_CACHE_TTL:
+        return _symbol_cache
+    symbols = parse_usdt_symbols(_fetch_exchange_info())
+    _symbol_cache = symbols
+    _symbol_cache_at = now
+    return symbols
+
+
+def _clean_query(query: str) -> str:
+    cleaned = query.strip().upper().replace("/", "").replace("-", "").replace(" ", "")
+    if cleaned.endswith("USDT") and len(cleaned) > 4:
+        cleaned = cleaned[: -len("USDT")]
+    return cleaned
+
+
+def rank_symbols(
+    symbols: list[SymbolInfo], query: str, limit: int = 15
+) -> list[SymbolInfo]:
+    """Substring match on base asset; exact, then prefix, then shortest first."""
+    cleaned = _clean_query(query)
+    if not cleaned:
+        return []
+    matches = [s for s in symbols if cleaned in s.base_asset.upper()]
+
+    def rank(info: SymbolInfo) -> tuple[int, int, str]:
+        base = info.base_asset.upper()
+        if base == cleaned:
+            tier = 0
+        elif base.startswith(cleaned):
+            tier = 1
+        else:
+            tier = 2
+        return (tier, len(base), base)
+
+    return sorted(matches, key=rank)[:limit]
+
+
+def search_symbols(query: str, limit: int = 15) -> list[SymbolInfo]:
+    """Search tradable USDT pairs by coin name fragment, e.g. 'sol' or 'pepe'."""
+    return rank_symbols(list_usdt_symbols(), query, limit)
+
+
+def find_exact(symbols: list[SymbolInfo], raw: str) -> SymbolInfo | None:
+    """Exact tradable-pair lookup for user input like 'btc' or 'BTCUSDT'."""
+    try:
+        normalized = normalize_symbol(raw)
+    except MarketError:
+        return None
+    for info in symbols:
+        if info.symbol == normalized:
+            return info
+    return None
+
+
+def symbol_exists(raw: str) -> bool:
+    """True when the coin has a tradable USDT spot pair on Binance."""
+    return find_exact(list_usdt_symbols(), raw) is not None
