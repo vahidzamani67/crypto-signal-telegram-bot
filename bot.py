@@ -21,6 +21,7 @@ def main() -> None:
     application.add_handler(CommandHandler("help", handlers.help_command))
     application.add_handler(CommandHandler("price", handlers.price))
     application.add_handler(CommandHandler("signal", handlers.signal))
+    application.add_handler(CommandHandler("strategy", handlers.strategy_command))
     application.add_handler(CommandHandler("watchlist", handlers.watchlist))
     application.add_handler(CommandHandler("add", handlers.add_symbol))
     application.add_handler(CommandHandler("remove", handlers.remove_symbol))

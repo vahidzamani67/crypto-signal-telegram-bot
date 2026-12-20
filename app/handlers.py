@@ -8,7 +8,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from . import backtest, market, signals, storage
+from . import backtest, market, signals, storage, strategy
 from .config import DATABASE_PATH, DEFAULT_WATCHLIST, REPORT_CHAT_ID
 from .market import MarketError
 
@@ -20,6 +20,7 @@ START_TEXT = """سلام! 👋
 دستورها:
 /price BTC — قیمت لحظه‌ای و تغییر ۲۴ ساعته
 /signal BTC — تحلیل روند در تایم‌فریم‌های ۱ و ۴ ساعته
+/strategy BTC — استراتژی سقف/کف روزانه با جهت ۱ ساعته و حرکت ۱۵ دقیقه
 /watchlist — خلاصه‌ی سوگیری ارزهای اصلی
 /add BTC و /mywatchlist — واچ‌لیست شخصی شما
 /alert BTC 100000 — هشدار رسیدن قیمت به عدد دلخواه
@@ -34,6 +35,7 @@ HELP_TEXT = """راهنمای دستورها:
 قیمت و تحلیل:
 /price <نماد> — مثال: /price ETH
 /signal <نماد> — مثال: /signal SOL
+/strategy <نماد> — استراتژی سقف/کف روزانه: کف و سقف کندل روزانه، جهت مارکت در ۱ ساعته (صعودی/رنج/نزولی) و حرکت ۱۵ دقیقه؛ تصمیم بای به سمت سقف، سل به سمت کف یا صبر، بدون ورود بر خلاف جهت مارکت. مثال: /strategy BTC
 /watchlist — سوگیری BTC, ETH, BNB, SOL
 /backtest <نماد> [تایم‌فریم] — بک‌تست آموزشی، مثال: /backtest BTC 4h (تایم‌فریم: 1h، 4h، 1d)
 /history — ۱۰ تحلیل آخر شما
@@ -109,6 +111,28 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         analysis.score, analysis.price, DATABASE_PATH,
     )
     await update.message.reply_text(signals.format_analysis(analysis))
+
+
+async def strategy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    symbol = _symbol_arg(context)
+    if not symbol:
+        await update.message.reply_text("نماد را وارد کنید؛ مثال: /strategy BTC")
+        return
+    await update.message.reply_text("در حال اجرای استراتژی سقف/کف روزانه… ⏳")
+    try:
+        decision, direction, movement = await asyncio.to_thread(
+            strategy.fetch_strategy, symbol
+        )
+    except MarketError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    except Exception:  # noqa: BLE001 - keep the bot alive on unexpected errors
+        logger.exception("strategy failed for %s", symbol)
+        await update.message.reply_text("خطای غیرمنتظره‌ای رخ داد؛ کمی بعد دوباره تلاش کنید.")
+        return
+    await update.message.reply_text(
+        strategy.format_strategy(decision, direction, movement)
+    )
 
 
 async def _watchlist_summary(update: Update, symbols: list[str], title: str) -> None:
