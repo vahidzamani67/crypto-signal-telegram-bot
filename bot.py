@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from datetime import time, timezone
 
 from telegram.ext import ApplicationBuilder, CommandHandler
 
 from app import handlers, storage
-from app.config import require_token
+from app.config import REPORT_CHAT_ID, REPORT_HOUR_UTC, require_token
 
 logging.basicConfig(
     format="%(asctime)s %(name)s %(levelname)s %(message)s", level=logging.INFO
@@ -28,9 +29,15 @@ def main() -> None:
     application.add_handler(CommandHandler("alerts", handlers.list_alerts))
     application.add_handler(CommandHandler("delalert", handlers.delete_alert))
     application.add_handler(CommandHandler("history", handlers.history))
+    application.add_handler(CommandHandler("backtest", handlers.backtest_command))
     storage.init_db()
     if application.job_queue is not None:
         application.job_queue.run_repeating(handlers.check_alerts, interval=60, first=10)
+        if REPORT_CHAT_ID and REPORT_HOUR_UTC is not None:
+            application.job_queue.run_daily(
+                handlers.daily_report,
+                time=time(hour=REPORT_HOUR_UTC, tzinfo=timezone.utc),
+            )
     application.run_polling()
 
 

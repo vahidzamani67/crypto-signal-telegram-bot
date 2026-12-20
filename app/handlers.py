@@ -8,8 +8,8 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from . import market, signals, storage
-from .config import DATABASE_PATH, DEFAULT_WATCHLIST
+from . import backtest, market, signals, storage
+from .config import DATABASE_PATH, DEFAULT_WATCHLIST, REPORT_CHAT_ID
 from .market import MarketError
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,7 @@ START_TEXT = """سلام! 👋
 /watchlist — خلاصه‌ی سوگیری ارزهای اصلی
 /add BTC و /mywatchlist — واچ‌لیست شخصی شما
 /alert BTC 100000 — هشدار رسیدن قیمت به عدد دلخواه
+/backtest BTC — بک‌تست قاعده‌ی سوگیری روی داده‌ی تاریخی
 /history — آخرین تحلیل‌های شما
 /help — راهنما
 
@@ -34,6 +35,7 @@ HELP_TEXT = """راهنمای دستورها:
 /price <نماد> — مثال: /price ETH
 /signal <نماد> — مثال: /signal SOL
 /watchlist — سوگیری BTC, ETH, BNB, SOL
+/backtest <نماد> [تایم‌فریم] — بک‌تست آموزشی، مثال: /backtest BTC 4h (تایم‌فریم: 1h، 4h، 1d)
 /history — ۱۰ تحلیل آخر شما
 
 واچ‌لیست شخصی:
@@ -276,3 +278,55 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("could not send alert %s", alert.id)
             continue
         storage.delete_alert(alert.user_id, alert.id, DATABASE_PATH)
+
+
+async def backtest_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not context.args:
+        await update.message.reply_text(
+            "نماد را وارد کنید؛ مثال: /backtest BTC یا /backtest ETH 1d"
+        )
+        return
+    symbol = context.args[0]
+    timeframe = context.args[1].lower() if len(context.args) > 1 else "4h"
+    await update.message.reply_text("در حال اجرای بک‌تست روی داده‌ی تاریخی… ⏳")
+    try:
+        normalized, result = await asyncio.to_thread(
+            backtest.fetch_and_run, symbol, timeframe
+        )
+    except MarketError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    except Exception:  # noqa: BLE001 - keep the bot alive on unexpected errors
+        logger.exception("backtest failed for %s %s", symbol, timeframe)
+        await update.message.reply_text("خطای غیرمنتظره‌ای رخ داد؛ کمی بعد دوباره تلاش کنید.")
+        return
+    await update.message.reply_text(backtest.format_report(normalized, timeframe, result))
+
+
+def _daily_report_text() -> str:
+    lines = ["🗞 گزارش روزانه‌ی بازار", ""]
+    for symbol in DEFAULT_WATCHLIST:
+        try:
+            ticker = market.get_ticker(symbol)
+            analysis = _fetch_analysis(symbol)
+        except MarketError as exc:
+            lines.append(f"• {symbol}: {exc}")
+            continue
+        icon = {"صعودی": "🟢", "نزولی": "🔴", "خنثی": "🟡"}[analysis.bias]
+        lines.append(
+            f"{icon} {ticker.symbol}: {analysis.bias} | قیمت {ticker.price:,.2f} دلار | "
+            f"تغییر ۲۴ ساعته {ticker.change_24h_pct:+.2f}٪ | RSI چهارساعته {analysis.rsi_4h:.0f}"
+        )
+    lines += ["", signals.DISCLAIMER]
+    return "\n".join(lines)
+
+
+async def daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """JobQueue task: send the daily market summary if REPORT_CHAT_ID is set."""
+    if not REPORT_CHAT_ID:
+        return
+    try:
+        text = await asyncio.to_thread(_daily_report_text)
+        await context.bot.send_message(chat_id=REPORT_CHAT_ID, text=text)
+    except Exception:  # noqa: BLE001 - a failed report must not kill the bot
+        logger.exception("daily report failed")
