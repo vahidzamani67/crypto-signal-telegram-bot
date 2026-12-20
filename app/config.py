@@ -12,6 +12,8 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 
 DEFAULT_WATCHLIST = ["BTC", "ETH", "BNB", "SOL"]
 
+DATABASE_PATH = os.getenv("DATABASE_PATH", "bot.db")
+
 
 def require_token() -> str:
     if not TELEGRAM_BOT_TOKEN:

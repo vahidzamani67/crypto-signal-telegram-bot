@@ -8,8 +8,8 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from . import market, signals
-from .config import DEFAULT_WATCHLIST
+from . import market, signals, storage
+from .config import DATABASE_PATH, DEFAULT_WATCHLIST
 from .market import MarketError
 
 logger = logging.getLogger(__name__)
@@ -21,15 +21,30 @@ START_TEXT = """سلام! 👋
 /price BTC — قیمت لحظه‌ای و تغییر ۲۴ ساعته
 /signal BTC — تحلیل روند در تایم‌فریم‌های ۱ و ۴ ساعته
 /watchlist — خلاصه‌ی سوگیری ارزهای اصلی
+/add BTC و /mywatchlist — واچ‌لیست شخصی شما
+/alert BTC 100000 — هشدار رسیدن قیمت به عدد دلخواه
+/history — آخرین تحلیل‌های شما
 /help — راهنما
 
 ⚠️ این ربات ابزار آموزشی است؛ سیگنال خرید/فروش یا توصیه‌ی مالی نیست و هیچ سودی تضمین نمی‌شود."""
 
 HELP_TEXT = """راهنمای دستورها:
 
+قیمت و تحلیل:
 /price <نماد> — مثال: /price ETH
 /signal <نماد> — مثال: /signal SOL
 /watchlist — سوگیری BTC, ETH, BNB, SOL
+/history — ۱۰ تحلیل آخر شما
+
+واچ‌لیست شخصی:
+/add <نماد> — افزودن به واچ‌لیست شخصی، مثال: /add XRP
+/remove <نماد> — حذف از واچ‌لیست شخصی
+/mywatchlist — خلاصه‌ی سوگیری نمادهای شخصی شما
+
+هشدار قیمت:
+/alert <نماد> <قیمت> — مثال: /alert BTC 100000
+/alerts — هشدارهای فعال شما
+/delalert <شماره> — حذف هشدار، مثال: /delalert 3
 
 تحلیل‌ها بر اساس EMA، RSI، MACD و سطوح حمایت/مقاومت در تایم‌فریم‌های ۱ و ۴ ساعته ساخته می‌شوند و صرفاً آموزشی‌اند، نه توصیه‌ی مالی."""
 
@@ -87,13 +102,17 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("signal failed for %s", symbol)
         await update.message.reply_text("خطای غیرمنتظره‌ای رخ داد؛ کمی بعد دوباره تلاش کنید.")
         return
+    storage.log_signal(
+        update.effective_user.id, analysis.symbol, analysis.bias,
+        analysis.score, analysis.price, DATABASE_PATH,
+    )
     await update.message.reply_text(signals.format_analysis(analysis))
 
 
-async def watchlist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _watchlist_summary(update: Update, symbols: list[str], title: str) -> None:
     await update.message.reply_text("در حال بررسی واچ‌لیست… ⏳")
-    lines = ["👀 خلاصه‌ی واچ‌لیست:"]
-    for symbol in DEFAULT_WATCHLIST:
+    lines = [title]
+    for symbol in symbols:
         try:
             analysis = await asyncio.to_thread(_fetch_analysis, symbol)
         except MarketError as exc:
@@ -106,3 +125,154 @@ async def watchlist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     lines += ["", signals.DISCLAIMER]
     await update.message.reply_text("\n".join(lines))
+
+
+async def watchlist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _watchlist_summary(update, DEFAULT_WATCHLIST, "👀 خلاصه‌ی واچ‌لیست:")
+
+
+async def add_symbol(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    symbol = _symbol_arg(context)
+    if not symbol:
+        await update.message.reply_text("نماد را وارد کنید؛ مثال: /add BTC")
+        return
+    try:
+        normalized = market.normalize_symbol(symbol)
+        await asyncio.to_thread(market.get_ticker, normalized)
+    except MarketError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    added = storage.add_to_watchlist(update.effective_user.id, normalized, DATABASE_PATH)
+    if added:
+        await update.message.reply_text(f"✅ {normalized} به واچ‌لیست شخصی شما اضافه شد.")
+    else:
+        await update.message.reply_text(f"{normalized} از قبل در واچ‌لیست شخصی شما هست.")
+
+
+async def remove_symbol(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    symbol = _symbol_arg(context)
+    if not symbol:
+        await update.message.reply_text("نماد را وارد کنید؛ مثال: /remove BTC")
+        return
+    normalized = market.normalize_symbol(symbol)
+    removed = storage.remove_from_watchlist(update.effective_user.id, normalized, DATABASE_PATH)
+    if removed:
+        await update.message.reply_text(f"🗑 {normalized} از واچ‌لیست شخصی شما حذف شد.")
+    else:
+        await update.message.reply_text(f"{normalized} در واچ‌لیست شخصی شما نیست.")
+
+
+async def my_watchlist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    symbols = storage.list_watchlist(update.effective_user.id, DATABASE_PATH)
+    if not symbols:
+        await update.message.reply_text(
+            "واچ‌لیست شخصی شما خالی است. با دستور /add BTC اولین نماد را اضافه کنید."
+        )
+        return
+    await _watchlist_summary(update, symbols, "⭐ خلاصه‌ی واچ‌لیست شخصی شما:")
+
+
+async def create_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text("مثال: /alert BTC 100000")
+        return
+    symbol, raw_price = context.args[0], context.args[1].replace(",", "")
+    try:
+        target = float(raw_price)
+        if target <= 0:
+            raise ValueError
+    except ValueError:
+        await update.message.reply_text("قیمت هدف باید یک عدد مثبت باشد؛ مثال: /alert BTC 100000")
+        return
+    try:
+        ticker = await asyncio.to_thread(market.get_ticker, symbol)
+    except MarketError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    direction = storage.infer_direction(ticker.price, target)
+    alert = storage.create_alert(
+        update.effective_user.id, update.effective_chat.id,
+        ticker.symbol, target, direction, DATABASE_PATH,
+    )
+    word = "بالاتر از" if direction == "above" else "پایین‌تر از"
+    await update.message.reply_text(
+        f"🔔 هشدار شماره‌ی {alert.id} ثبت شد: وقتی قیمت {ticker.symbol} {word} "
+        f"{target:,.4f} دلار شود خبرتان می‌کنم.\nقیمت فعلی: {ticker.price:,.4f} دلار"
+    )
+
+
+async def list_alerts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    alerts = storage.list_alerts(update.effective_user.id, DATABASE_PATH)
+    if not alerts:
+        await update.message.reply_text(
+            "هشدار فعالی ندارید. با دستور /alert BTC 100000 یک هشدار بسازید."
+        )
+        return
+    lines = ["🔔 هشدارهای فعال شما:"]
+    for alert in alerts:
+        word = "بالاتر از" if alert.direction == "above" else "پایین‌تر از"
+        lines.append(f"• شماره‌ی {alert.id}: {alert.symbol} {word} {alert.target_price:,.4f} دلار")
+    lines.append("\nبرای حذف: /delalert <شماره>")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def delete_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("شماره‌ی هشدار را وارد کنید؛ مثال: /delalert 3")
+        return
+    deleted = storage.delete_alert(
+        update.effective_user.id, int(context.args[0]), DATABASE_PATH
+    )
+    if deleted:
+        await update.message.reply_text("🗑 هشدار حذف شد.")
+    else:
+        await update.message.reply_text("چنین هشداری برای شما پیدا نشد؛ فهرست را با /alerts ببینید.")
+
+
+async def history(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    entries = storage.list_history(update.effective_user.id, 10, DATABASE_PATH)
+    if not entries:
+        await update.message.reply_text(
+            "هنوز تحلیلی ثبت نشده است. با دستور /signal BTC شروع کنید."
+        )
+        return
+    lines = ["🕘 آخرین تحلیل‌های شما:"]
+    for entry in entries:
+        icon = {"صعودی": "🟢", "نزولی": "🔴", "خنثی": "🟡"}.get(entry.bias, "⚪")
+        date = entry.created_at[:16].replace("T", " ")
+        lines.append(
+            f"{icon} {entry.symbol}: {entry.bias} (امتیاز {entry.score:+d}) | "
+            f"قیمت {entry.price:,.4f} دلار | {date} UTC"
+        )
+    lines += ["", signals.DISCLAIMER]
+    await update.message.reply_text("\n".join(lines))
+
+
+async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """JobQueue task: fire each alert once when its price condition is met."""
+    alerts = storage.list_all_alerts(DATABASE_PATH)
+    if not alerts:
+        return
+    try:
+        prices = await asyncio.to_thread(
+            market.get_prices, [alert.symbol for alert in alerts]
+        )
+    except MarketError:
+        logger.warning("alert check: could not fetch prices")
+        return
+    for alert in storage.select_triggered(alerts, prices):
+        word = "بالاتر از" if alert.direction == "above" else "پایین‌تر از"
+        try:
+            await context.bot.send_message(
+                chat_id=alert.chat_id,
+                text=(
+                    f"🔔 هشدار قیمت {alert.symbol}\n"
+                    f"قیمت به {prices[alert.symbol]:,.4f} دلار رسید و {word} "
+                    f"هدف شما ({alert.target_price:,.4f} دلار) شد.\n\n"
+                    f"{signals.DISCLAIMER}"
+                ),
+            )
+        except Exception:  # noqa: BLE001 - keep checking other alerts
+            logger.exception("could not send alert %s", alert.id)
+            continue
+        storage.delete_alert(alert.user_id, alert.id, DATABASE_PATH)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 import requests
@@ -92,3 +93,18 @@ def get_klines(raw_symbol: str, interval: str = "1h", limit: int = 200) -> list[
     if len(candles) < 60:
         raise MarketError("داده‌ی کافی برای تحلیل این نماد وجود ندارد.")
     return candles
+
+
+def get_prices(raw_symbols: list[str]) -> dict[str, float]:
+    """Batch latest prices for several symbols in one Binance call."""
+    symbols = sorted({normalize_symbol(s) for s in raw_symbols})
+    if not symbols:
+        return {}
+    data = _get("/ticker/price", {"symbols": json.dumps(symbols)})
+    prices: dict[str, float] = {}
+    try:
+        for row in data:  # type: ignore[union-attr]
+            prices[row["symbol"]] = float(row["price"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MarketError("پاسخ بایننس قابل خواندن نبود.") from exc
+    return prices

@@ -6,7 +6,7 @@ import logging
 
 from telegram.ext import ApplicationBuilder, CommandHandler
 
-from app import handlers
+from app import handlers, storage
 from app.config import require_token
 
 logging.basicConfig(
@@ -21,6 +21,16 @@ def main() -> None:
     application.add_handler(CommandHandler("price", handlers.price))
     application.add_handler(CommandHandler("signal", handlers.signal))
     application.add_handler(CommandHandler("watchlist", handlers.watchlist))
+    application.add_handler(CommandHandler("add", handlers.add_symbol))
+    application.add_handler(CommandHandler("remove", handlers.remove_symbol))
+    application.add_handler(CommandHandler("mywatchlist", handlers.my_watchlist))
+    application.add_handler(CommandHandler("alert", handlers.create_alert))
+    application.add_handler(CommandHandler("alerts", handlers.list_alerts))
+    application.add_handler(CommandHandler("delalert", handlers.delete_alert))
+    application.add_handler(CommandHandler("history", handlers.history))
+    storage.init_db()
+    if application.job_queue is not None:
+        application.job_queue.run_repeating(handlers.check_alerts, interval=60, first=10)
     application.run_polling()
 
 

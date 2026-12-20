@@ -12,3 +12,8 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+
+# Local database
+*.db
+*.db-wal
+*.db-shm
