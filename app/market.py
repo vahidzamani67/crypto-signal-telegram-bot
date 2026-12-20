@@ -7,7 +7,12 @@ from dataclasses import dataclass
 
 import requests
 
-BASE_URL = "https://api.binance.com/api/v3"
+BASE_URLS = [
+    "https://api.binance.com/api/v3",
+    # Public market-data mirror; works from regions where api.binance.com
+    # returns HTTP 451.
+    "https://data-api.binance.vision/api/v3",
+]
 TIMEOUT = 10
 
 
@@ -45,16 +50,19 @@ def normalize_symbol(raw: str) -> str:
 
 
 def _get(path: str, params: dict) -> object:
-    try:
-        response = requests.get(f"{BASE_URL}{path}", params=params, timeout=TIMEOUT)
-        response.raise_for_status()
-        return response.json()
-    except requests.HTTPError as exc:
-        if exc.response is not None and exc.response.status_code == 400:
-            raise MarketError("این نماد در بایننس پیدا نشد.") from exc
-        raise MarketError("خطا در دریافت داده از بایننس.") from exc
-    except requests.RequestException as exc:
-        raise MarketError("اتصال به بایننس برقرار نشد.") from exc
+    last_exc: Exception | None = None
+    for base_url in BASE_URLS:
+        try:
+            response = requests.get(f"{base_url}{path}", params=params, timeout=TIMEOUT)
+            response.raise_for_status()
+            return response.json()
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 400:
+                raise MarketError("این نماد در بایننس پیدا نشد.") from exc
+            last_exc = exc
+        except requests.RequestException as exc:
+            last_exc = exc
+    raise MarketError("اتصال به بایننس برقرار نشد.") from last_exc
 
 
 def get_ticker(raw_symbol: str) -> Ticker:
