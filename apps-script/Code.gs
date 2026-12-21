@@ -676,14 +676,132 @@ function sendPhoto_(chatId, blob, caption) {
 }
 
 /**
- * چارت کندلی ۱۵ دقیقه (۶۰ کندل اخیر) با سرویس Charts خود Apps Script.
- * این سرویس چارت ترکیبی کندل+خط ندارد، پس خط سقف/کف روزانه روی چارت
- * کشیده نمی‌شود؛ به‌جایش مقدار سقف/کف و تصمیم در عنوان چارت می‌آیند و
- * بازه‌ی محور قیمت طوری تنظیم می‌شود که هر دو سطح همیشه داخل قاب باشند.
- * برچسب‌های چارت انگلیسی‌اند چون متن فارسی در رندر Charts درست
+ * چارت کندلی ۱۵ دقیقه (۶۰ کندل اخیر) با خط سقف و کف روزانه روی خود چارت.
+ * اول QuickChart.io امتحان می‌شود (کندل + خط چین سبز سقف + خط چین قرمز
+ * کف + خط طلایی EMA20)؛ اگر در دسترس نبود، چارت داخلی Apps Script
+ * ساخته می‌شود و اگر آن هم خطا داد، فراخواننده خروجی متنی می‌فرستد.
+ * برچسب‌های چارت انگلیسی‌اند چون متن فارسی در رندر چارت درست
  * چیده نمی‌شود. خروجی: Blob تصویر PNG.
  */
 function buildStrategyChart_(decision, candles15) {
+  try {
+    return buildQuickChart_(decision, candles15);
+  } catch (err) {
+    Logger.log('QuickChart failed, falling back to Apps Script chart: ' + err);
+    return buildAppsScriptChart_(decision, candles15);
+  }
+}
+
+function chartTitle_(decision) {
+  var decisionEn = {};
+  decisionEn[BUY] = 'BUY toward ceiling';
+  decisionEn[SELL] = 'SELL toward floor';
+  decisionEn[WAIT] = 'WAIT';
+  return decision.symbol + ' 15m - ' +
+    (decisionEn[decision.action] || decision.action) +
+    ' | Ceiling ' + fmt_(decision.ceiling) +
+    ' | Floor ' + fmt_(decision.floor);
+}
+
+function buildQuickChart_(decision, candles15) {
+  var window = candles15.slice(-60);
+  if (!window.length) throw new Error('no 15m candles for chart');
+  var candleData = window.map(function (c) {
+    return { x: c.openTime, o: c.open, h: c.high, l: c.low, c: c.close };
+  });
+  // EMA20 روی کل سری ۱۵ دقیقه حساب می‌شود و بخش متناظر با پنجره‌ی
+  // نمایش روی چارت می‌آید تا ابتدای خط دقیق باشد.
+  var closes = candles15.map(function (c) { return c.close; });
+  var ema = emaSeries_(closes, 20);
+  var emaOffset = closes.length - ema.length;
+  var emaData = [];
+  window.forEach(function (c, i) {
+    var idx = candles15.length - window.length + i - emaOffset;
+    if (idx >= 0 && idx < ema.length) emaData.push({ x: c.openTime, y: ema[idx] });
+  });
+  var lows = window.map(function (c) { return c.low; }).concat([decision.floor]);
+  var highs = window.map(function (c) { return c.high; }).concat([decision.ceiling]);
+  var min = Math.min.apply(null, lows);
+  var max = Math.max.apply(null, highs);
+  var span = (max - min) || 1;
+  function levelLine(value, color, label, labelColor) {
+    return {
+      type: 'line', yMin: value, yMax: value,
+      borderColor: color, borderWidth: 2, borderDash: [8, 5],
+      label: {
+        display: true, content: label, position: 'start',
+        backgroundColor: color, color: labelColor,
+        font: { size: 12, weight: 'bold' }
+      }
+    };
+  }
+  var config = {
+    type: 'candlestick',
+    data: {
+      datasets: [
+        {
+          label: decision.symbol + ' 15m',
+          data: candleData,
+          color: { up: '#0ecb81', down: '#f6465d', unchanged: '#9aa4b2' }
+        },
+        {
+          type: 'line', label: 'EMA20', data: emaData,
+          borderColor: '#f5c542', borderWidth: 2,
+          pointRadius: 0, tension: 0.2
+        }
+      ]
+    },
+    options: {
+      plugins: {
+        legend: { display: false },
+        title: {
+          display: true, text: chartTitle_(decision),
+          color: '#f5c542', font: { size: 15, weight: 'bold' }
+        },
+        annotation: {
+          annotations: {
+            ceiling: levelLine(decision.ceiling, '#0ecb81',
+              'Ceiling ' + fmt_(decision.ceiling), '#04120b'),
+            floor: levelLine(decision.floor, '#f6465d',
+              'Floor ' + fmt_(decision.floor), '#ffffff')
+          }
+        }
+      },
+      scales: {
+        x: {
+          type: 'time', time: { unit: 'hour' },
+          ticks: { color: '#9aa4b2', maxTicksLimit: 8 },
+          grid: { color: '#1c2330' }
+        },
+        y: {
+          min: min - span * 0.05, max: max + span * 0.05,
+          ticks: { color: '#9aa4b2' }, grid: { color: '#1c2330' }
+        }
+      }
+    }
+  };
+  var response = UrlFetchApp.fetch('https://quickchart.io/chart', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      chart: config, width: 1000, height: 560,
+      backgroundColor: '#0b0e14', format: 'png', version: '4'
+    }),
+    muteHttpExceptions: true
+  });
+  if (response.getResponseCode() !== 200) {
+    throw new Error('QuickChart HTTP ' + response.getResponseCode());
+  }
+  return response.getBlob().setName(decision.symbol + '-15m.png');
+}
+
+/**
+ * چارت جایگزین با سرویس Charts خود Apps Script. این سرویس چارت ترکیبی
+ * کندل+خط ندارد، پس خط سقف/کف روی آن کشیده نمی‌شود؛ مقدار سقف/کف و
+ * تصمیم در عنوان می‌آیند و بازه‌ی محور قیمت هر دو سطح را در قاب نگه
+ * می‌دارد.
+ */
+function buildAppsScriptChart_(decision, candles15) {
   var window = candles15.slice(-60);
   if (!window.length) throw new Error('no 15m candles for chart');
   var data = Charts.newDataTable()
@@ -701,14 +819,7 @@ function buildStrategyChart_(decision, candles15) {
       candle.high
     ]);
   });
-  var decisionEn = {};
-  decisionEn[BUY] = 'BUY toward ceiling';
-  decisionEn[SELL] = 'SELL toward floor';
-  decisionEn[WAIT] = 'WAIT';
-  var title = decision.symbol + ' 15m — ' +
-    (decisionEn[decision.action] || decision.action) +
-    ' | Ceiling ' + fmt_(decision.ceiling) +
-    ' | Floor ' + fmt_(decision.floor);
+  var title = chartTitle_(decision);
   var lows = window.map(function (c) { return c.low; }).concat([decision.floor]);
   var highs = window.map(function (c) { return c.high; }).concat([decision.ceiling]);
   var min = Math.min.apply(null, lows);
