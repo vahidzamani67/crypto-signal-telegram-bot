@@ -211,7 +211,17 @@ function doPost(e) {
       cache.put(dedupeKey, '1', 3600);
     }
     var message = update.message || update.edited_message;
-    if (message && message.text && message.chat) {
+    if (message && message.chat && message.video && message.video.file_id) {
+      // برای تنظیم ویدیوی خوش‌آمد: file_id ویدیویی که به ربات فرستاده
+      // می‌شود برگردانده می‌شود تا مالک آن را در Script Properties بگذارد.
+      sendMessage_(message.chat.id, [
+        '🎬 file_id این ویدیو:',
+        message.video.file_id,
+        '',
+        'برای نمایش این ویدیو در پیام خوش‌آمدگویی (/start)، این مقدار را در',
+        'Project Settings > Script Properties با نام WELCOME_VIDEO_FILE_ID ذخیره کنید.'
+      ].join('\n'));
+    } else if (message && message.text && message.chat) {
       handleMessage_(message);
     }
   } catch (err) {
@@ -236,7 +246,7 @@ function handleMessage_(message) {
   try {
     switch (command) {
       case '/start':
-        sendMessage_(chatId, START_TEXT);
+        cmdStart_(chatId);
         break;
       case '/help':
         sendMessage_(chatId, HELP_TEXT);
@@ -285,6 +295,33 @@ function handleMessage_(message) {
 // ---------------------------------------------------------------------------
 // دستورها
 // ---------------------------------------------------------------------------
+
+/**
+ * پیام خوش‌آمدگویی: اگر WELCOME_VIDEO_FILE_ID (ترجیحاً) یا
+ * WELCOME_VIDEO_URL در Script Properties تنظیم شده باشد، ویدیوی آموزشی
+ * با متن خوش‌آمد به‌عنوان کپشن فرستاده می‌شود؛ در غیر این صورت یا اگر
+ * ارسال ویدیو خطا بدهد، همان متن خوش‌آمد به‌تنهایی ارسال می‌شود.
+ */
+function cmdStart_(chatId) {
+  var props = PropertiesService.getScriptProperties();
+  var video = props.getProperty('WELCOME_VIDEO_FILE_ID') ||
+    props.getProperty('WELCOME_VIDEO_URL');
+  if (!video) {
+    sendMessage_(chatId, START_TEXT);
+    return;
+  }
+  try {
+    if (START_TEXT.length <= 1024) {
+      sendVideo_(chatId, video, START_TEXT);
+    } else {
+      sendVideo_(chatId, video, START_TEXT.split('\n')[0]);
+      sendMessage_(chatId, START_TEXT);
+    }
+  } catch (err) {
+    Logger.log('welcome video failed, falling back to text: ' + err);
+    sendMessage_(chatId, START_TEXT);
+  }
+}
 
 function cmdPrice_(chatId, args) {
   if (!args.length) {
@@ -651,6 +688,16 @@ function telegramCall_(method, payload) {
 
 function sendMessage_(chatId, text) {
   telegramCall_('sendMessage', { chat_id: chatId, text: text });
+}
+
+function sendVideo_(chatId, video, caption) {
+  // video می‌تواند file_id تلگرام یا آدرس عمومی فایل باشد.
+  return telegramCall_('sendVideo', {
+    chat_id: chatId,
+    video: video,
+    caption: caption,
+    supports_streaming: true
+  });
 }
 
 function sendPhoto_(chatId, blob, caption) {
