@@ -806,12 +806,50 @@ function buildQuickChart_(decision, candles15) {
           color: '#f5c542', font: { size: 15, weight: 'bold' }
         },
         annotation: {
-          annotations: {
-            ceiling: levelLine(decision.ceiling, '#0ecb81',
-              'Ceiling ' + fmt_(decision.ceiling), '#04120b'),
-            floor: levelLine(decision.floor, '#f6465d',
-              'Floor ' + fmt_(decision.floor), '#ffffff')
-          }
+          annotations: (function () {
+            var ann = {
+              ceiling: levelLine(decision.ceiling, '#0ecb81',
+                'Ceiling ' + fmt_(decision.ceiling), '#04120b'),
+              floor: levelLine(decision.floor, '#f6465d',
+                'Floor ' + fmt_(decision.floor), '#ffffff')
+            };
+            // برچسب بزرگ سیگنال روی خود تصویر، کنار آخرین کندل:
+            // BUY سبز با فلش بالا، SELL قرمز با فلش پایین، WAIT خاکستری.
+            var last = window[window.length - 1];
+            var sig = {};
+            sig[BUY] = { text: '▲ BUY', color: '#0ecb81', textColor: '#04120b' };
+            sig[SELL] = { text: '▼ SELL', color: '#f6465d', textColor: '#ffffff' };
+            sig[WAIT] = { text: '● WAIT', color: '#f5c542', textColor: '#1a1405' };
+            var s = sig[decision.action] || sig[WAIT];
+            ann.signal = {
+              type: 'label',
+              xValue: last.openTime,
+              yValue: last.close,
+              content: [s.text, fmt_(last.close)],
+              backgroundColor: s.color,
+              color: s.textColor,
+              font: { size: 20, weight: 'bold' },
+              padding: { x: 14, y: 8 },
+              borderRadius: 8,
+              callout: {
+                display: true, borderColor: s.color, borderWidth: 2,
+                margin: 6
+              },
+              xAdjust: -70,
+              yAdjust: decision.action === SELL ? 55 : -55
+            };
+            // خط هدف و ابطال ستاپ، جدا از خط سقف/کف روزانه.
+            if (decision.target !== null && decision.target !== undefined) {
+              ann.target = levelLine(decision.target, '#38bdf8',
+                'Target ' + fmt_(decision.target), '#04121c');
+            }
+            if (decision.invalidation !== null &&
+                decision.invalidation !== undefined) {
+              ann.invalidation = levelLine(decision.invalidation, '#fb923c',
+                'Invalidation ' + fmt_(decision.invalidation), '#1c0f04');
+            }
+            return ann;
+          })()
         }
       },
       scales: {
