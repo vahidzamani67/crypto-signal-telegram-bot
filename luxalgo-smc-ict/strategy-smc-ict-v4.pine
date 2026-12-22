@@ -1,0 +1,121 @@
+//@version=6
+strategy("SMC ICT Daily Level 1H Aligned", shorttitle="SMC-ICT Daily", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.04, slippage=2, process_orders_on_close=false)
+
+// Inputs
+int pivotLen = input.int(5, "Swing pivot length", minval=2, maxval=15)
+float targetR = input.float(1.2, "Target (R)", minval=0.5, step=0.1)
+float stopBufferAtr = input.float(0.2, "Stop buffer (ATR)", minval=0.0, step=0.05)
+float maxRiskAtr = input.float(2.5, "Max risk distance (ATR)", minval=0.5, step=0.1)
+bool useKillZone = input.bool(true, "London/NY kill zones only (07-17 UTC)")
+int cooldownBars = input.int(8, "Cooldown bars between entries", minval=0)
+
+// Confirmed higher timeframe data (no lookahead)
+[pdHigh, pdLow] = request.security(syminfo.tickerid, "D", [high[1], low[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+[hClose, hEma20, hEma50] = request.security(syminfo.tickerid, "60", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+bool hBull = hClose > hEma50 and hEma20 > hEma50
+bool hBear = hClose < hEma50 and hEma20 < hEma50
+
+float atr = ta.atr(14)
+float body = math.abs(close - open)
+bool displacementUp = close > open and body >= 0.7 * atr
+bool displacementDn = close < open and body >= 0.7 * atr
+
+// Fair value gaps (3-candle imbalance)
+bool bullFvg = low > high[2]
+bool bearFvg = high < low[2]
+bool bullFvgRecent = bullFvg or bullFvg[1] or bullFvg[2]
+bool bearFvgRecent = bearFvg or bearFvg[1] or bearFvg[2]
+
+// Swing structure: BOS / CHoCH levels
+float ph = ta.pivothigh(high, pivotLen, pivotLen)
+float pl = ta.pivotlow(low, pivotLen, pivotLen)
+var float swingHigh = na
+var float swingLow = na
+var bool swingHighBroken = false
+var bool swingLowBroken = false
+if not na(ph)
+    swingHigh := ph
+    swingHighBroken := false
+if not na(pl)
+    swingLow := pl
+    swingLowBroken := false
+
+bool bosUp = not na(swingHigh) and not swingHighBroken and close > swingHigh and close[1] <= swingHigh
+bool bosDn = not na(swingLow) and not swingLowBroken and close < swingLow and close[1] >= swingLow
+if bosUp
+    swingHighBroken := true
+if bosDn
+    swingLowBroken := true
+
+// Liquidity sweep: wick through swing, close back inside (reclaim)
+bool sweepLow = not na(swingLow) and low < swingLow and close > swingLow and close > open
+bool sweepHigh = not na(swingHigh) and high > swingHigh and close < swingHigh and close < open
+
+// Order block proxy: last opposite candle body zone before displacement
+// Bullish OB zone = range of most recent down candle in last 5 bars
+var float bullObLow = na
+var float bearObHigh = na
+if displacementUp and (bosUp or sweepLow)
+    bullObLow := math.min(low[1], low[2], low[3])
+if displacementDn and (bosDn or sweepHigh)
+    bearObHigh := math.max(high[1], high[2], high[3])
+
+// Daily premium/discount + room to daily ceiling/floor
+float dailyRange = pdHigh - pdLow
+float posPct = dailyRange > 0 ? (close - pdLow) / dailyRange * 100 : 50
+bool longDailyOk = close >= pdHigh or posPct <= 75
+bool shortDailyOk = close <= pdLow or posPct >= 25
+
+bool inKillZone = not na(time(timeframe.period, "0700-1700", "Etc/UTC"))
+bool sessionOk = not useKillZone or inKillZone
+
+var int lastEntryBar = -1000
+bool cooldownOk = bar_index - lastEntryBar >= cooldownBars
+bool canEnter = barstate.isconfirmed and strategy.position_size == 0 and cooldownOk and sessionOk and not na(atr) and not na(pdHigh) and not na(pdLow)
+
+// Setups: (A) BOS + displacement + FVG continuation, (B) liquidity sweep reclaim
+bool longSetup = canEnter and hBull and longDailyOk and ((bosUp and displacementUp and bullFvgRecent) or (sweepLow and displacementUp))
+bool shortSetup = canEnter and hBear and shortDailyOk and ((bosDn and displacementDn and bearFvgRecent) or (sweepHigh and displacementDn))
+
+var float pendingStop = na
+var float pendingTarget = na
+
+if longSetup
+    float structLow = sweepLow ? low : math.min(nz(swingLow, low), nz(bullObLow, low))
+    float sl = structLow - stopBufferAtr * atr
+    float risk = close - sl
+    float tp = close + risk * targetR
+    // Require room to daily ceiling when still inside the daily range
+    bool roomOk = close >= pdHigh or (pdHigh - close) >= risk * 0.9
+    if risk > 0 and risk <= maxRiskAtr * atr and roomOk
+        pendingStop := sl
+        pendingTarget := tp
+        lastEntryBar := bar_index
+        strategy.entry("Long", strategy.long)
+
+if shortSetup
+    float structHigh = sweepHigh ? high : math.max(nz(swingHigh, high), nz(bearObHigh, high))
+    float sl = structHigh + stopBufferAtr * atr
+    float risk = sl - close
+    float tp = close - risk * targetR
+    bool roomOk = close <= pdLow or (close - pdLow) >= risk * 0.9
+    if risk > 0 and risk <= maxRiskAtr * atr and roomOk
+        pendingStop := sl
+        pendingTarget := tp
+        lastEntryBar := bar_index
+        strategy.entry("Short", strategy.short)
+
+if strategy.position_size > 0 and not na(pendingStop)
+    strategy.exit("Long Exit", from_entry="Long", stop=pendingStop, limit=pendingTarget)
+if strategy.position_size < 0 and not na(pendingStop)
+    strategy.exit("Short Exit", from_entry="Short", stop=pendingStop, limit=pendingTarget)
+
+plot(pdHigh, "Daily ceiling", color=color.red, linewidth=2, style=plot.style_linebr)
+plot(pdLow, "Daily floor", color=color.green, linewidth=2, style=plot.style_linebr)
+plot(swingHigh, "Swing high (liquidity)", color=color.new(color.orange, 30), style=plot.style_linebr)
+plot(swingLow, "Swing low (liquidity)", color=color.new(color.teal, 30), style=plot.style_linebr)
+plotshape(bosUp, title="BOS up", style=shape.triangleup, location=location.belowbar, color=color.green, size=size.tiny)
+plotshape(bosDn, title="BOS down", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny)
+plotshape(sweepLow, title="Sell-side sweep", style=shape.circle, location=location.belowbar, color=color.teal, size=size.tiny)
+plotshape(sweepHigh, title="Buy-side sweep", style=shape.circle, location=location.abovebar, color=color.orange, size=size.tiny)
